@@ -311,7 +311,7 @@ class RGBPickerDialog(QDialog):
             lbl.setStyleSheet(f"color:{col}; font-size:11px; letter-spacing:1px; min-width:48px;")
             sl = QSlider(Qt.Horizontal)
             sl.setRange(0, 255)
-            sl.setValue(getattr(initial, ch.lower())())
+            sl.setValue(getattr(initial, label.lower())())
             val = QLabel(str(sl.value()))
             val.setObjectName("value")
             val.setFixedWidth(36)

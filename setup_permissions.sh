@@ -108,6 +108,10 @@ ModelBouncingKeys=1
 MatchName=*Glorious Model I*
 ModelBouncingKeys=1
 
+[Glorious Model I 2]
+MatchName=*GLORIOUS Model I 2*
+ModelBouncingKeys=1
+
 [Glorious Model I 2 Wireless]
 MatchName=*Glorious Model I 2 Wireless*
 ModelBouncingKeys=1

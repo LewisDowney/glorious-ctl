@@ -9,6 +9,19 @@ from pathlib import Path
 PROFILE_DEFAULT = 1
 RATE_DEFAULT = 40
 
+PROTOCOL_MODEL_O = "model_o"
+PROTOCOL_MODEL_I2 = "model_i2"
+
+# Model I 2 (320f:831a): feature report 7 on the 0xFF01 interface, 264 bytes.
+# 07 02 01 <effect> <period> <brightness> <pulse count-1> ... then RGB slots:
+# Pulse 16+3i (max 6), Solid 34, PulseOne 37, Rave 40 and 43.
+# Mapped on hardware 2026-12-15; Glorious/Cycle/Tail/Wave use built-in colours.
+MODEL_I2_REPORT_ID = 0x07
+MODEL_I2_REPORT_LEN = 264
+MODEL_I2_SPEED_DEFAULT = 0x0A  # Glorious Core's value
+MODEL_I2_BRIGHTNESS = 0x14     # Glorious Core's value; 0x64 is visibly brighter
+MODEL_I2_PULSE_MAX = 6
+
 # Load supported devices from devices.json
 def _load_devices():
     config_path = Path(__file__).parent / "devices.json"
@@ -54,13 +67,13 @@ def _detect_connected_device():
     """Find the first supported device actually connected via HID."""
     for dev, entry in _enumerate_supported_devices():
         vid, pid = _device_ids(dev)
-        return vid, pid, entry.get("path")
+        return vid, pid, entry.get("path"), dev.get("protocol", PROTOCOL_MODEL_O)
 
     # Fallback to first device in list
     vid, pid = _device_ids(_DEVICES[0])
-    return vid, pid, None
+    return vid, pid, None, _DEVICES[0].get("protocol", PROTOCOL_MODEL_O)
 
-vendor_id, product_id, device_path = _detect_connected_device()
+vendor_id, product_id, device_path, device_protocol = _detect_connected_device()
 
 suported_mice = [device["name"].lower() for device in _DEVICES]
 
@@ -70,8 +83,8 @@ except Exception:
     output = ""
 
 def _open_device():
-    global vendor_id, product_id, device_path
-    vendor_id, product_id, device_path = _detect_connected_device()
+    global vendor_id, product_id, device_path, device_protocol
+    vendor_id, product_id, device_path, device_protocol = _detect_connected_device()
     if device_path:
         return hid.Device(path=device_path)
     return hid.Device(vendor_id, product_id)
@@ -132,9 +145,70 @@ class Effect:
     class Off:
         pass
 
+def _effect_id(effect):
+    if isinstance(effect, Effect.Glorious):
+        return 0x01
+    if isinstance(effect, Effect.Cycle):
+        return 0x02
+    if isinstance(effect, Effect.Pulse):
+        return 0x03
+    if isinstance(effect, Effect.Solid):
+        return 0x04
+    if isinstance(effect, Effect.PulseOne):
+        return 0x05
+    if isinstance(effect, Effect.Tail):
+        return 0x06
+    if isinstance(effect, Effect.Rave):
+        return 0x07
+    if isinstance(effect, Effect.Wave):
+        return 0x08
+    return 0x00
+
+def _model_i2_colors(effect):
+    """
+    Return (offset, colours) for the effect's colour slots in the report.
+    """
+    if isinstance(effect, Effect.Pulse):
+        return 16, list(effect.colors)[:MODEL_I2_PULSE_MAX]
+    if isinstance(effect, Effect.Solid):
+        return 34, [effect.color]
+    if isinstance(effect, Effect.PulseOne):
+        return 37, [effect.color]
+    if isinstance(effect, Effect.Rave):
+        return 40, list(effect.colors)[:2]
+    return 0, []
+
+def _build_model_i2_rgb(effect):
+    bfr = [0] * MODEL_I2_REPORT_LEN
+    bfr[0] = MODEL_I2_REPORT_ID
+    bfr[1] = 0x02
+    bfr[2] = 0x01
+    bfr[3] = _effect_id(effect)
+    rate = getattr(effect, "rate", None)
+    # Byte 4 is a period (lower = faster), same scale as the Model O.
+    bfr[4] = MODEL_I2_SPEED_DEFAULT if rate is None else rate_check(rate, bfr[3])
+    bfr[5] = MODEL_I2_BRIGHTNESS
+
+    offset, colors = _model_i2_colors(effect)
+    if isinstance(effect, Effect.Pulse) and colors:
+        bfr[6] = len(colors) - 1
+    for i, color in enumerate(colors):
+        bfr[offset + 3 * i:offset + 3 * i + 3] = [color.red, color.green, color.blue]
+
+    return bfr
+
 def set_rgb(profile=None, effect=None):
     device = _open_device()
 
+    if device_protocol == PROTOCOL_MODEL_I2:
+        bfr = _build_model_i2_rgb(effect)
+    else:
+        bfr = _build_model_o_rgb(profile, effect)
+
+    device.send_feature_report(bytes(bfr))
+    device.close()
+
+def _build_model_o_rgb(profile, effect):
     bfr = [0] * 65
     profile_id = profile if profile is not None else PROFILE_DEFAULT
 
@@ -142,21 +216,19 @@ def set_rgb(profile=None, effect=None):
     bfr[5] = 0x02
     bfr[7] = profile_id
     bfr[8] = 0xFF
+    bfr[9] = _effect_id(effect)
 
     if isinstance(effect, Effect.Glorious):
         bfr[4] = 0x05
-        bfr[9] = 0x01
         bfr[11] = rate_check(effect.rate, 1)
 
     elif isinstance(effect, Effect.Cycle):
         bfr[4] = 0x05
-        bfr[9] = 0x02
         bfr[11] = rate_check(effect.rate, 2)
         bfr[12] = 0xFF
 
     elif isinstance(effect, Effect.Pulse):
         bfr[4] = len(effect.colors) * 3 + 5
-        bfr[9] = 0x03
         bfr[11] = rate_check(effect.rate, 3)
 
         for i in range(6):
@@ -171,14 +243,12 @@ def set_rgb(profile=None, effect=None):
 
     elif isinstance(effect, Effect.Solid):
         bfr[4] = 0x08
-        bfr[9] = 0x04
         bfr[12] = effect.color.red
         bfr[13] = effect.color.green
         bfr[14] = effect.color.blue
 
     elif isinstance(effect, Effect.PulseOne):
         bfr[4] = 0x08
-        bfr[9] = 0x05
         bfr[11] = rate_check(effect.rate, 5)
         bfr[12] = effect.color.red
         bfr[13] = effect.color.green
@@ -186,12 +256,10 @@ def set_rgb(profile=None, effect=None):
 
     elif isinstance(effect, Effect.Tail):
         bfr[4] = 0x05
-        bfr[9] = 0x06
         bfr[11] = rate_check(effect.rate, 6)
 
     elif isinstance(effect, Effect.Rave):
         bfr[4] = len(effect.colors) * 3 + 5
-        bfr[9] = 0x07
         bfr[11] = rate_check(effect.rate, 7)
 
         for i in range(2):
@@ -206,15 +274,12 @@ def set_rgb(profile=None, effect=None):
 
     elif isinstance(effect, Effect.Wave):
         bfr[4] = 0x05
-        bfr[9] = 0x08
         bfr[11] = rate_check(effect.rate, 8)
 
     elif isinstance(effect, Effect.Off):
         bfr[4] = 0x05
-        bfr[9] = 0x00
 
-    device.send_feature_report(bytes(bfr))
-    device.close()
+    return bfr
 
 def rate_check(rate, effect_id):
     rate_unwrapped = rate if rate is not None else RATE_DEFAULT
