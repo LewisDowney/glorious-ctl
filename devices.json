@@ -53,7 +53,8 @@
     {
       "name": "Glorious Model I 2 Wired",
       "vid": "0x320f",
-      "pid": "0x831a"
+      "pid": "0x831a",
+      "protocol": "model_i2"
     },
     {
       "name": "Glorious Model O V2 Wired",
